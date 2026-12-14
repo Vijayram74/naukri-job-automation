@@ -1,0 +1,105 @@
+"""
+Unit tests for human review gate (review.py).
+"""
+
+import os
+import tempfile
+import pandas as pd
+import pytest
+
+from config import get_config
+from review import generate_review_html, review_batch, find_free_port
+
+
+@pytest.fixture
+def sample_jobs_df():
+    return pd.DataFrame([
+        {
+            "rank": 1,
+            "title": "Junior Data Analyst",
+            "company": "Alpha Tech",
+            "location": "Bangalore",
+            "experience": "0-2 years",
+            "posted_date": "1 day ago",
+            "recency_display": "1d ago",
+            "match_score": 85.0,
+            "matched_skills": "python, sql, power bi",
+            "missing_skills": "tableau",
+            "url": "https://www.naukri.com/job-listings-alpha-123",
+            "description": "Work with SQL and Python to build automated reports.",
+        },
+        {
+            "rank": 2,
+            "title": "Business Intelligence Analyst",
+            "company": "Beta Analytics",
+            "location": "Pune",
+            "experience": "1-3 years",
+            "posted_date": "2 days ago",
+            "recency_display": "2d ago",
+            "match_score": 68.0,
+            "matched_skills": "sql, excel",
+            "missing_skills": "aws, snowflake",
+            "url": "https://www.naukri.com/job-listings-beta-456",
+            "description": "Develop BI dashboards and manage SQL queries.",
+        },
+    ])
+
+
+def test_find_free_port():
+    port = find_free_port(8765)
+    assert isinstance(port, int)
+    assert 1024 <= port <= 65535
+
+
+def test_generate_review_html(sample_jobs_df):
+    with tempfile.TemporaryDirectory() as tmpdir:
+        html_path = os.path.join(tmpdir, "review_test.html")
+        content = generate_review_html(
+            sample_jobs_df,
+            role="Data Analyst",
+            batch_num=1,
+            output_html_path=html_path,
+            port=8765,
+        )
+
+        assert os.path.exists(html_path)
+        assert len(content) > 1000
+
+        # Assert key elements exist in rendered HTML
+        assert "Data Analyst" in content
+        assert "Alpha Tech" in content
+        assert "Beta Analytics" in content
+        assert "Junior Data Analyst" in content
+        assert "✓ python" in content
+        assert "⚠ tableau" in content
+        assert "85.0 pts" in content
+        assert "Approve &amp; Submit" in content or "Approve & Submit" in content
+        assert "https://www.naukri.com/job-listings-alpha-123" in content
+
+
+def test_review_batch_auto_approve(sample_jobs_df):
+    config = get_config()
+    # When auto_approve=True, review_batch must return the full DataFrame immediately
+    approved_df = review_batch(
+        sample_jobs_df,
+        role="Data Analyst",
+        batch_num=1,
+        config=config,
+        auto_approve=True,
+    )
+
+    assert len(approved_df) == len(sample_jobs_df)
+    assert list(approved_df["url"]) == list(sample_jobs_df["url"])
+
+
+def test_review_batch_empty_df():
+    config = get_config()
+    empty_df = pd.DataFrame()
+    result = review_batch(
+        empty_df,
+        role="Data Analyst",
+        batch_num=1,
+        config=config,
+        auto_approve=False,
+    )
+    assert result.empty

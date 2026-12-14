@@ -1,0 +1,813 @@
+"""
+Human Review Gate for Job Applications.
+
+Presents a shortlist of ranked jobs in a modern, interactive HTML dashboard
+before applications are submitted.  Allows the candidate to review job cards,
+inspect matched/missing skills, deselect unwanted companies, and approve
+applications with one click.
+
+Supports:
+  1. Interactive browser dashboard with real-time selection and POST submission.
+  2. CLI prompt fallback (press Enter to approve all, or type 'top 10' / 'skip').
+  3. Non-interactive / headless auto-approval via config or --auto-approve flag.
+"""
+
+import html
+import json
+import os
+import socket
+import sys
+import threading
+import time
+import webbrowser
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import List, Optional, Set
+import pandas as pd
+
+from utils import init_utf8, log
+
+init_utf8()
+
+
+def find_free_port(start_port: int = 8765) -> int:
+    """Find the first available port starting from start_port."""
+    for p in range(start_port, start_port + 50):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            if s.connect_ex(("127.0.0.1", p)) != 0:
+                return p
+    return start_port
+
+
+def generate_review_html(
+    jobs_df: pd.DataFrame,
+    role: str,
+    batch_num: int,
+    output_html_path: str,
+    port: int = 8765,
+) -> str:
+    """
+    Generate an interactive, self-contained HTML review dashboard.
+    """
+    os.makedirs(os.path.dirname(output_html_path) or ".", exist_ok=True)
+    total_jobs = len(jobs_df)
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    cards_html = []
+    for idx, (_, row) in enumerate(jobs_df.iterrows()):
+        rank = row.get("rank", idx + 1)
+        title = html.escape(str(row.get("title", "Unknown Title")))
+        company = html.escape(str(row.get("company", "Unknown Company")))
+        location = html.escape(str(row.get("location", "Location Not Specified")))
+        exp = html.escape(str(row.get("experience", "Experience Not Specified")))
+        posted = html.escape(str(row.get("recency_display", row.get("posted_date", "Recently"))))
+        score = float(row.get("match_score", 50.0))
+        url = str(row.get("url", "#"))
+        desc = html.escape(str(row.get("description", ""))[:300])
+
+        matched_skills = [
+            s.strip()
+            for s in str(row.get("matched_skills", "")).split(",")
+            if s.strip()
+        ]
+        missing_skills = [
+            s.strip()
+            for s in str(row.get("missing_skills", "")).split(",")
+            if s.strip()
+        ]
+
+        score_class = "score-high" if score >= 75 else ("score-mid" if score >= 50 else "score-low")
+
+        matched_pills = "".join(
+            f'<span class="pill pill-matched">✓ {html.escape(s)}</span>'
+            for s in matched_skills
+        ) or '<span class="pill pill-none">No direct skill match</span>'
+
+        missing_pills = "".join(
+            f'<span class="pill pill-missing">⚠ {html.escape(s)}</span>'
+            for s in missing_skills
+        )
+
+        cards_html.append(f"""
+        <div class="job-card" data-url="{html.escape(url)}" data-rank="{rank}" data-title="{title.lower()}" data-company="{company.lower()}">
+            <div class="card-header">
+                <label class="checkbox-container">
+                    <input type="checkbox" class="job-check" checked data-url="{html.escape(url)}">
+                    <span class="checkmark"></span>
+                </label>
+                <div class="rank-badge">#{rank}</div>
+                <div class="header-info">
+                    <a href="{html.escape(url)}" target="_blank" rel="noopener" class="job-title" title="Open in Naukri">{title}</a>
+                    <div class="job-meta">
+                        <span class="meta-company">🏢 {company}</span>
+                        <span class="meta-location">📍 {location}</span>
+                        <span class="meta-exp">💼 {exp}</span>
+                        <span class="meta-posted">🕒 {posted}</span>
+                    </div>
+                </div>
+                <div class="score-badge {score_class}">{score:.1f} pts</div>
+            </div>
+
+            <div class="skills-row">
+                <div class="skill-group">
+                    <span class="skill-label">Matched:</span>
+                    {matched_pills}
+                </div>
+                {f'<div class="skill-group"><span class="skill-label">Missing:</span>{missing_pills}</div>' if missing_pills else ''}
+            </div>
+
+            {f'<div class="job-snippet">{desc}...</div>' if desc else ''}
+        </div>
+        """)
+
+    all_cards_str = "\n".join(cards_html)
+
+    html_content = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Review Queue: {html.escape(role)} (Batch {batch_num})</title>
+    <style>
+        :root {{
+            --bg: #090d16;
+            --surface: #0f172a;
+            --surface-elevated: #1e293b;
+            --surface-hover: #273549;
+            --border: #334155;
+            --text-primary: #f8fafc;
+            --text-secondary: #94a3b8;
+            --text-muted: #64748b;
+            --accent-green: #10b981;
+            --accent-green-hover: #059669;
+            --accent-blue: #3b82f6;
+            --accent-amber: #f59e0b;
+            --accent-red: #ef4444;
+            --font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+        }}
+        * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+        body {{
+            background: var(--bg);
+            color: var(--text-primary);
+            font-family: var(--font-family);
+            line-height: 1.5;
+            padding-bottom: 90px;
+        }}
+        header {{
+            background: var(--surface);
+            border-bottom: 1px solid var(--border);
+            padding: 18px 32px;
+            position: sticky;
+            top: 0;
+            z-index: 100;
+            backdrop-filter: blur(12px);
+            background-color: rgba(15, 23, 42, 0.92);
+        }}
+        .header-wrap {{
+            max-width: 1200px;
+            margin: 0 auto;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 16px;
+        }}
+        .header-title h1 {{
+            font-size: 1.35rem;
+            font-weight: 700;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }}
+        .role-tag {{
+            background: rgba(59, 130, 246, 0.2);
+            color: #60a5fa;
+            border: 1px solid rgba(59, 130, 246, 0.4);
+            font-size: 0.85rem;
+            padding: 2px 10px;
+            border-radius: 9999px;
+        }}
+        .header-subtitle {{
+            font-size: 0.85rem;
+            color: var(--text-secondary);
+            margin-top: 4px;
+        }}
+        .header-actions {{
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+        }}
+        .btn {{
+            padding: 8px 16px;
+            border-radius: 8px;
+            font-weight: 600;
+            font-size: 0.88rem;
+            cursor: pointer;
+            border: none;
+            transition: all 0.2s ease;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }}
+        .btn-outline {{
+            background: transparent;
+            color: var(--text-secondary);
+            border: 1px solid var(--border);
+        }}
+        .btn-outline:hover {{
+            background: var(--surface-elevated);
+            color: var(--text-primary);
+            border-color: var(--text-secondary);
+        }}
+        .btn-primary {{
+            background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+            color: white;
+            box-shadow: 0 4px 14px rgba(16, 185, 129, 0.35);
+        }}
+        .btn-primary:hover {{
+            background: linear-gradient(135deg, #059669 0%, #047857 100%);
+            box-shadow: 0 6px 20px rgba(16, 185, 129, 0.45);
+            transform: translateY(-1px);
+        }}
+        .btn-danger {{
+            background: transparent;
+            color: #f87171;
+            border: 1px solid rgba(239, 68, 68, 0.3);
+        }}
+        .btn-danger:hover {{
+            background: rgba(239, 68, 68, 0.15);
+        }}
+        .search-bar {{
+            background: var(--surface-elevated);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 8px 14px;
+            color: var(--text-primary);
+            font-size: 0.88rem;
+            width: 220px;
+        }}
+        .search-bar:focus {{
+            outline: none;
+            border-color: var(--accent-blue);
+        }}
+        main {{
+            max-width: 1200px;
+            margin: 24px auto;
+            padding: 0 20px;
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+        }}
+        .job-card {{
+            background: var(--surface-elevated);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 18px 20px;
+            transition: all 0.2s ease;
+            position: relative;
+        }}
+        .job-card:hover {{
+            border-color: #475569;
+            background: var(--surface-hover);
+        }}
+        .job-card.unchecked {{
+            opacity: 0.45;
+            filter: grayscale(40%);
+        }}
+        .card-header {{
+            display: flex;
+            align-items: flex-start;
+            gap: 14px;
+        }}
+        .checkbox-container {{
+            display: block;
+            position: relative;
+            cursor: pointer;
+            user-select: none;
+            margin-top: 4px;
+        }}
+        .checkbox-container input {{
+            position: absolute;
+            opacity: 0;
+            cursor: pointer;
+            height: 0;
+            width: 0;
+        }}
+        .checkmark {{
+            position: relative;
+            display: inline-block;
+            height: 22px;
+            width: 22px;
+            background-color: var(--surface);
+            border: 2px solid #475569;
+            border-radius: 6px;
+            transition: all 0.2s ease;
+        }}
+        .checkbox-container:hover input ~ .checkmark {{
+            border-color: var(--accent-green);
+        }}
+        .checkbox-container input:checked ~ .checkmark {{
+            background-color: var(--accent-green);
+            border-color: var(--accent-green);
+        }}
+        .checkmark:after {{
+            content: "";
+            position: absolute;
+            display: none;
+            left: 7px;
+            top: 3px;
+            width: 5px;
+            height: 10px;
+            border: solid white;
+            border-width: 0 2px 2px 0;
+            transform: rotate(45deg);
+        }}
+        .checkbox-container input:checked ~ .checkmark:after {{
+            display: block;
+        }}
+        .rank-badge {{
+            background: var(--surface);
+            border: 1px solid var(--border);
+            font-size: 0.8rem;
+            font-weight: 700;
+            color: var(--text-secondary);
+            padding: 4px 8px;
+            border-radius: 6px;
+            height: fit-content;
+        }}
+        .header-info {{
+            flex: 1;
+        }}
+        .job-title {{
+            font-size: 1.15rem;
+            font-weight: 600;
+            color: #38bdf8;
+            text-decoration: none;
+            display: inline-block;
+        }}
+        .job-title:hover {{
+            text-decoration: underline;
+            color: #7dd3fc;
+        }}
+        .job-meta {{
+            display: flex;
+            flex-wrap: wrap;
+            gap: 14px;
+            margin-top: 6px;
+            font-size: 0.85rem;
+            color: var(--text-secondary);
+        }}
+        .score-badge {{
+            padding: 6px 14px;
+            border-radius: 8px;
+            font-weight: 700;
+            font-size: 0.95rem;
+            letter-spacing: 0.3px;
+        }}
+        .score-high {{
+            background: rgba(16, 185, 129, 0.15);
+            color: #34d399;
+            border: 1px solid rgba(16, 185, 129, 0.3);
+        }}
+        .score-mid {{
+            background: rgba(59, 130, 246, 0.15);
+            color: #60a5fa;
+            border: 1px solid rgba(59, 130, 246, 0.3);
+        }}
+        .score-low {{
+            background: rgba(148, 163, 184, 0.12);
+            color: #cbd5e1;
+            border: 1px solid rgba(148, 163, 184, 0.25);
+        }}
+        .skills-row {{
+            display: flex;
+            flex-wrap: wrap;
+            gap: 16px;
+            margin-top: 14px;
+            padding-top: 12px;
+            border-top: 1px solid rgba(51, 65, 85, 0.6);
+        }}
+        .skill-group {{
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 6px;
+        }}
+        .skill-label {{
+            font-size: 0.78rem;
+            font-weight: 600;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            margin-right: 2px;
+        }}
+        .pill {{
+            font-size: 0.78rem;
+            padding: 2px 8px;
+            border-radius: 6px;
+            font-weight: 500;
+        }}
+        .pill-matched {{
+            background: rgba(16, 185, 129, 0.12);
+            color: #6ee7b7;
+            border: 1px solid rgba(16, 185, 129, 0.25);
+        }}
+        .pill-missing {{
+            background: rgba(245, 158, 11, 0.12);
+            color: #fcd34d;
+            border: 1px solid rgba(245, 158, 11, 0.25);
+        }}
+        .pill-none {{
+            color: var(--text-muted);
+            font-size: 0.78rem;
+            font-style: italic;
+        }}
+        .job-snippet {{
+            margin-top: 10px;
+            font-size: 0.82rem;
+            color: #94a3b8;
+            background: rgba(15, 23, 42, 0.5);
+            padding: 8px 12px;
+            border-radius: 6px;
+            border: 1px solid rgba(51, 65, 85, 0.4);
+            white-space: pre-line;
+        }}
+        .modal-overlay {{
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.85);
+            backdrop-filter: blur(6px);
+            z-index: 200;
+            align-items: center;
+            justify-content: center;
+        }}
+        .modal-card {{
+            background: var(--surface);
+            border: 1px solid var(--accent-green);
+            box-shadow: 0 10px 40px rgba(16, 185, 129, 0.25);
+            border-radius: 16px;
+            padding: 36px;
+            text-align: center;
+            max-width: 480px;
+        }}
+        .modal-card h2 {{
+            font-size: 1.5rem;
+            color: #34d399;
+            margin-bottom: 10px;
+        }}
+        .modal-card p {{
+            color: var(--text-secondary);
+            font-size: 0.95rem;
+        }}
+    </style>
+</head>
+<body>
+    <header>
+        <div class="header-wrap">
+            <div class="header-title">
+                <h1>Human Review Gate <span class="role-tag">{html.escape(role)}</span></h1>
+                <div class="header-subtitle">
+                    Batch {batch_num} • {total_jobs} ranked jobs • Generated at {now_str}
+                </div>
+            </div>
+            <div class="header-actions">
+                <input type="text" id="searchBox" class="search-bar" placeholder="🔍 Search company or title...">
+                <button class="btn btn-outline" id="btnSelectAll">All</button>
+                <button class="btn btn-outline" id="btnSelectNone">None</button>
+                <button class="btn btn-outline" id="btnSelectTop10">Top 10</button>
+                <button class="btn btn-primary" id="btnApprove">
+                    🚀 Approve & Submit (<span id="approvedCount">{total_jobs}</span>)
+                </button>
+                <button class="btn btn-danger" id="btnSkip">Skip Batch</button>
+            </div>
+        </div>
+    </header>
+
+    <main id="jobsContainer">
+        {all_cards_str}
+    </main>
+
+    <div class="modal-overlay" id="successModal">
+        <div class="modal-card">
+            <h2>✓ Approvals Submitted!</h2>
+            <p id="modalMsg">The automation pipeline is resuming with your approved applications. You may now close this tab.</p>
+        </div>
+    </div>
+
+    <script>
+        const checks = Array.from(document.querySelectorAll('.job-check'));
+        const countSpan = document.getElementById('approvedCount');
+        const btnApprove = document.getElementById('btnApprove');
+        const btnSkip = document.getElementById('btnSkip');
+        const searchBox = document.getElementById('searchBox');
+        const modal = document.getElementById('successModal');
+        const modalMsg = document.getElementById('modalMsg');
+
+        function updateCount() {{
+            const active = checks.filter(c => c.checked).length;
+            countSpan.textContent = active;
+            checks.forEach(c => {{
+                const card = c.closest('.job-card');
+                if (c.checked) {{
+                    card.classList.remove('unchecked');
+                }} else {{
+                    card.classList.add('unchecked');
+                }}
+            }});
+        }}
+
+        checks.forEach(c => c.addEventListener('change', updateCount));
+
+        document.getElementById('btnSelectAll').addEventListener('click', () => {{
+            checks.forEach(c => c.checked = true);
+            updateCount();
+        }});
+
+        document.getElementById('btnSelectNone').addEventListener('click', () => {{
+            checks.forEach(c => c.checked = false);
+            updateCount();
+        }});
+
+        document.getElementById('btnSelectTop10').addEventListener('click', () => {{
+            checks.forEach((c, idx) => {{
+                c.checked = idx < 10;
+            }});
+            updateCount();
+        }});
+
+        searchBox.addEventListener('input', (e) => {{
+            const term = e.target.value.toLowerCase().trim();
+            document.querySelectorAll('.job-card').forEach(card => {{
+                const title = card.getAttribute('data-title') || '';
+                const company = card.getAttribute('data-company') || '';
+                if (title.includes(term) || company.includes(term)) {{
+                    card.style.display = '';
+                }} else {{
+                    card.style.display = 'none';
+                }}
+            }});
+        }});
+
+        async function submitApproval(approvedList, action = 'approve') {{
+            try {{
+                btnApprove.disabled = true;
+                btnApprove.textContent = 'Submitting...';
+                const res = await fetch('/approve', {{
+                    method: 'POST',
+                    headers: {{ 'Content-Type': 'application/json' }},
+                    body: JSON.stringify({{
+                        action: action,
+                        approved_urls: approvedList
+                    }})
+                }});
+                const data = await res.json();
+                modalMsg.textContent = action === 'skip'
+                    ? 'Batch skipped. The pipeline will move to the next batch or role.'
+                    : `Approved ${{approvedList.length}} applications. The pipeline is submitting them now!`;
+                modal.style.display = 'flex';
+            }} catch (err) {{
+                alert('Could not submit to local server. Please use the terminal prompt to confirm.');
+            }}
+        }}
+
+        btnApprove.addEventListener('click', () => {{
+            const approved = checks.filter(c => c.checked).map(c => c.getAttribute('data-url'));
+            if (approved.length === 0) {{
+                if (!confirm('No jobs selected! Do you want to skip this batch?')) return;
+                submitApproval([], 'skip');
+            }} else {{
+                submitApproval(approved, 'approve');
+            }}
+        }});
+
+        btnSkip.addEventListener('click', () => {{
+            if (confirm('Skip all jobs in this batch?')) {{
+                submitApproval([], 'skip');
+            }}
+        }});
+
+        updateCount();
+    </script>
+</body>
+</html>
+"""
+
+    with open(output_html_path, "w", encoding="utf-8") as f:
+        f.write(html_content)
+
+    return html_content
+
+
+class ReviewHTTPHandler(BaseHTTPRequestHandler):
+    """Handles HTTP GET to view the review dashboard and POST to approve/skip."""
+
+    html_content: str = ""
+    result_event: threading.Event = None
+    approved_result: dict = {}
+
+    def log_message(self, format, *args):
+        # Suppress noisy HTTP request logging in terminal
+        pass
+
+    def do_GET(self):
+        if self.path in ("/", "/review", "/index.html"):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(self.html_content.encode("utf-8"))
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+    def do_POST(self):
+        if self.path == "/approve":
+            content_length = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(content_length).decode("utf-8")
+            try:
+                data = json.loads(body)
+            except json.JSONDecodeError:
+                data = {"action": "approve", "approved_urls": []}
+
+            self.approved_result.clear()
+            self.approved_result.update(data)
+
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"status": "ok"}')
+
+            if self.result_event:
+                self.result_event.set()
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+
+def review_batch(
+    jobs_df: pd.DataFrame,
+    role: str,
+    batch_num: int,
+    config,
+    auto_approve: bool = False,
+    log_file: str = None,
+) -> pd.DataFrame:
+    """
+    Present a batch of ranked jobs for human review before applying.
+
+    Parameters
+    ----------
+    jobs_df : pd.DataFrame
+        Eligible jobs for this batch.
+    role : str
+        Job role name.
+    batch_num : int
+        Current batch number.
+    config : Config
+        Application configuration object.
+    auto_approve : bool
+        If True, skip review and immediately return all jobs.
+    log_file : str, optional
+        Log file path.
+
+    Returns
+    -------
+    pd.DataFrame
+        Subset of jobs_df approved by the user.
+    """
+    if jobs_df.empty:
+        return jobs_df
+
+    total = len(jobs_df)
+
+    # Check auto-approve condition
+    cfg_review = getattr(config, "review", None)
+    cfg_auto = getattr(cfg_review, "auto_approve", False) if cfg_review else False
+    if auto_approve or cfg_auto:
+        log(f"  ⚡ Human review bypassed (auto-approve enabled) — approving all {total} jobs", log_file)
+        return jobs_df
+
+    # Prepare file paths
+    review_dir = getattr(config.paths, "review_queue_dir", "data/review_queue")
+    os.makedirs(review_dir, exist_ok=True)
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    safe_role = role.lower().replace(" ", "_")
+    html_path = os.path.join(review_dir, f"{safe_role}_batch{batch_num}_{ts}.html")
+    approved_json_path = os.path.join(review_dir, f"{safe_role}_batch{batch_num}_approved.json")
+
+    preferred_port = getattr(cfg_review, "port", 8765) if cfg_review else 8765
+    port = find_free_port(preferred_port)
+
+    # Generate HTML report
+    html_content = generate_review_html(
+        jobs_df, role, batch_num, html_path, port=port,
+    )
+    log(f"  📋 Review queue saved to: {html_path}", log_file)
+
+    # Set up HTTP server
+    result_event = threading.Event()
+    approved_container = {}
+
+    class ConfiguredHandler(ReviewHTTPHandler):
+        pass
+
+    ConfiguredHandler.html_content = html_content
+    ConfiguredHandler.result_event = result_event
+    ConfiguredHandler.approved_result = approved_container
+
+    server = HTTPServer(("127.0.0.1", port), ConfiguredHandler)
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+
+    review_url = f"http://localhost:{port}/review"
+    try:
+        webbrowser.open(review_url)
+    except Exception:
+        pass
+
+    # Print clean terminal interface
+    print("\n" + "=" * 70)
+    print(f"  📋 HUMAN REVIEW GATE — Batch {batch_num} for '{role}' ({total} jobs)")
+    print(f"  🌐 Interactive Review: {review_url}")
+    print(f"  📄 Report File:        {html_path}")
+    print("-" * 70)
+    print("  👉 Options:")
+    print(f"     [Enter]          - Approve ALL {total} jobs")
+    print("     'top 10' / '10'  - Approve Top 10 ranked jobs")
+    print("     'top 25' / '25'  - Approve Top 25 ranked jobs")
+    print("     'skip' / 's'     - Skip this batch entirely")
+    print("     Or tick jobs in your browser and click 'Approve & Submit'")
+    print("=" * 70)
+
+    # Threaded terminal reader so web POST can also unblock
+    cli_choice = {"val": None}
+
+    def read_terminal():
+        try:
+            if sys.stdin.isatty():
+                ans = sys.stdin.readline().strip()
+                cli_choice["val"] = ans
+                result_event.set()
+            else:
+                # Non-interactive stdin (redirected or CI)
+                time.sleep(2)
+                cli_choice["val"] = ""  # Default approve all
+                result_event.set()
+        except Exception:
+            pass
+
+    term_thread = threading.Thread(target=read_terminal, daemon=True)
+    term_thread.start()
+
+    # Wait until either browser POST or CLI input
+    result_event.wait()
+    time.sleep(0.3)  # Allow HTTP response to finish writing
+
+    # Shutdown server cleanly
+    server.shutdown()
+    server.server_close()
+
+    # Determine approved URLs
+    approved_urls: Set[str] = set()
+    action = "approve"
+
+    if approved_container and "action" in approved_container:
+        action = approved_container.get("action", "approve")
+        if action == "skip":
+            approved_urls = set()
+        else:
+            approved_urls = set(approved_container.get("approved_urls", []))
+    else:
+        # User responded via CLI
+        choice = (cli_choice["val"] or "").lower().strip()
+        if choice in ("skip", "s"):
+            action = "skip"
+            approved_urls = set()
+        elif choice in ("top 10", "10"):
+            approved_urls = set(jobs_df.head(10)["url"].dropna().tolist())
+        elif choice in ("top 25", "25"):
+            approved_urls = set(jobs_df.head(25)["url"].dropna().tolist())
+        else:
+            # Enter or anything else defaults to all
+            approved_urls = set(jobs_df["url"].dropna().tolist())
+
+    # Save decisions to JSON for audit trail
+    audit_data = {
+        "role": role,
+        "batch_num": batch_num,
+        "reviewed_at": datetime.now().isoformat(),
+        "action": action,
+        "total_jobs": total,
+        "approved_count": len(approved_urls),
+        "approved_urls": list(approved_urls),
+    }
+    with open(approved_json_path, "w", encoding="utf-8") as f:
+        json.dump(audit_data, f, indent=2)
+
+    if action == "skip" or not approved_urls:
+        log(f"  ⏭️ Batch {batch_num} for '{role}' skipped by human reviewer", log_file)
+        return pd.DataFrame()
+
+    approved_df = jobs_df[jobs_df["url"].isin(approved_urls)].copy()
+    log(f"  ✅ Human review approved {len(approved_df)}/{total} jobs to apply", log_file)
+    return approved_df

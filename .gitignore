@@ -1,0 +1,10 @@
+.env
+.venv/
+naukri_profile/
+data/
+logs/
+__pycache__/
+*.pyc
+.pytest_cache/
+scratch/
+

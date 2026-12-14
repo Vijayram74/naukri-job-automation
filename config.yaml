@@ -1,0 +1,336 @@
+# =============================================================================
+# Naukri Automation Configuration
+# Edit this file instead of modifying Python source code.
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# Search Settings
+# ---------------------------------------------------------------------------
+search:
+  # Job roles to search for on Naukri (11 roles)
+  # Processed sequentially, one role at a time via `python naukri.py pipeline`.
+  roles:
+
+    # ── Data Analyst ──
+    - "Data Analyst"
+    - "Junior Data Analyst"
+    - "Associate Data Analyst"
+    - "Data Analytics Associate"
+    - "Data Analyst Trainee"
+
+    # ── Business Analyst ──
+    - "Business Analyst"
+    - "Junior Business Analyst"
+
+    # ── BI / Reporting / MIS ──
+    - "BI Analyst"
+    - "Reporting Analyst"
+    - "MIS Analyst"
+    - "MIS Executive"
+
+  # Locations to search in (3 locations)
+  # Listed in priority order: Pune first, then Hyderabad, then Bangalore.
+  locations:
+    - "Pune"
+    - "Hyderabad"
+    - "Bangalore"
+
+  # Number of Naukri result pages to scrape per role (each page ~20 jobs)
+  # 3 pages = ~60 cards per role-location pair. Increase only if you're
+  # consistently not finding enough direct-apply jobs after filtering.
+  pages_per_role: 3
+
+  # Seconds to wait between search requests (anti-bot)
+  delay_between_searches: 3
+
+  # Full job description scraping: visit detail page to extract complete JD
+  # (Note: search cards already extract skill tags & snippets automatically)
+  scrape_full_description: false
+  max_description_scrapes: 50
+
+# ---------------------------------------------------------------------------
+# Filtering & Scoring
+# ---------------------------------------------------------------------------
+filter:
+  # Only keep jobs posted within this many days
+  max_days_old: 7
+
+  # Maximum number of top-ranked jobs to keep
+  top_n: 50
+
+  # ---- Data-role relevance gate ----
+  # A job title MUST contain at least one of these to be considered.
+  # This prevents "Furniture Designer", "Receptionist", etc.
+  data_role_keywords:
+    # Core data roles
+    - "data analyst"
+    - "data analytics"
+    - "data analysis"
+    - "business analyst"
+    - "business analytics"
+    - "business intelligence"
+    - "data scientist"
+    - "data science"
+    - "data engineer"
+    - "data engineering"
+    - "data operations"
+    - "data ops"
+    # AI / ML variants
+    - "ai analyst"
+    - "ai operations"
+    - "ai quality"
+    - "ai model evaluator"
+    - "ai data trainer"
+    - "ml analyst"
+    - "ml data"
+    - "ml support"
+    - "machine learning"
+    # BI & reporting
+    - "bi analyst"
+    - "bi developer"
+    - "bi engineer"
+    - "bi associate"
+    - "reporting analyst"
+    - "reporting executive"
+    - "reporting associate"
+    - "mis analyst"
+    - "mis executive"
+    - "mis associate"
+    - "analytics engineer"
+    - "analytics analyst"
+    - "analytics associate"
+    # Research & QA
+    - "research analyst"
+    - "data research"
+    - "qa analyst"
+    - "quality analyst"
+    # Support overlap
+    - "technical support engineer"
+    # Generic data titles
+    - "data associate"
+    - "data coordinator"
+    - "data specialist"
+    - "data manager"
+    - "data consultant"
+    - "clinical data"
+    - "financial data"
+    - "marketing data"
+
+  # ---- Skill scoring weights ----
+  # Higher weight = more important in ranking.  Used for RANKING, not gating.
+  skill_weights:
+    # Primary data & role title skills
+    "data analyst": 20
+    "data analytics": 20
+    "data analysis": 20
+    "business analyst": 20
+    "business analytics": 20
+    "business intelligence": 18
+    "bi analyst": 18
+    "reporting analyst": 16
+    "mis analyst": 16
+    "mis executive": 14
+    "analytics engineer": 18
+    "data scientist": 18
+    "data science": 18
+    "data engineer": 15
+    "data engineering": 15
+    # Technical skills
+    "python": 12
+    "sql": 12
+    "excel": 8
+    "power bi": 10
+    "tableau": 10
+    "looker": 8
+    "pyspark": 10
+    "spark": 8
+    "etl": 10
+    "elt": 10
+    "aws": 6
+    "azure": 6
+    "gcp": 6
+    "machine learning": 8
+    "deep learning": 6
+    "statistics": 8
+    "statistical": 8
+    "r programming": 6
+    "sas": 6
+    "spss": 6
+    "mongodb": 5
+    "mysql": 5
+    "postgresql": 5
+    "databricks": 5
+    "airflow": 5
+    "docker": 4
+    "microsoft fabric": 6
+    "data pipeline": 8
+    "flask": 4
+    "rest api": 4
+    "git": 3
+    # Domain keywords
+    "analytics": 10
+    "analysis": 10
+    "insights": 6
+    "dashboard": 6
+    "reporting": 6
+    "visualization": 6
+
+  # ---- Seniority penalty keywords ----
+  # Jobs with these in the title get a -15 point penalty (not excluded).
+  seniority_penalty_keywords:
+    - "senior"
+    - "sr."
+    - "sr "
+    - "lead"
+    - "manager"
+    - "director"
+    - "principal"
+    - "architect"
+    - "head of"
+    - "vp "
+    - "vice president"
+    - "staff "
+    - "distinguished"
+
+  # ---- Title exclude keywords ----
+  # Previously used to hard-drop titles during scraping, but this removed
+  # too many jobs. Now handled entirely by seniority_penalty_keywords
+  # scoring above. Keep this list empty.
+  exclude_keywords: []
+
+  # ---- Scoring formula weights (must sum to 1.0) ----
+  weight_skill: 0.50        # Skill/title keyword relevance
+  weight_recency: 0.25      # How recently posted
+  weight_experience: 0.15   # Experience level fit (fresher = highest)
+  weight_freshness: 0.10    # Extra boost for today/yesterday posts
+
+# ---------------------------------------------------------------------------
+# Application Settings
+# ---------------------------------------------------------------------------
+apply:
+  batch_size: 10               # Jobs per mini-batch before a longer pause
+  delay_between_jobs: 3        # Seconds between each application (anti-bot)
+  delay_between_batches: 90    # Seconds between batches (~1.5 min)
+  screenshot_on_failure: true  # Save screenshot when apply fails/uncertain
+  max_chatbot_turns: 20        # Max chatbot Q&A rounds before giving up
+
+# ---------------------------------------------------------------------------
+# Browser / Profile
+# ---------------------------------------------------------------------------
+browser:
+  profile_dir: "naukri_profile"
+  headless: false
+  viewport_width: 1400
+  viewport_height: 900
+
+# ---------------------------------------------------------------------------
+# File paths
+# ---------------------------------------------------------------------------
+paths:
+  scraped_jobs: "data/naukri_jobs.csv"
+  top_jobs: "data/top_50_jobs.csv"
+  applied_history: "data/applied_history.csv"
+  log_file: "logs/application_log.txt"
+  progress_csv: "logs/application_progress.csv"
+  checkpoint_file: "logs/checkpoint.json"
+  screenshot_dir: "logs/screenshots"
+
+# ---------------------------------------------------------------------------
+# Applicant Profile for Screening Questions / Chatbot
+# ---------------------------------------------------------------------------
+profile:
+  gender: "Male"
+  current_ctc_lacs: "0"
+  expected_ctc_lacs: "4"
+  notice_period_days: "0"  # 0 for Immediate / serving notice
+  notice_period_text: "15 Days"
+  experience_years: "0"
+  default_yes_no: "Yes"
+
+  # Optional recruiter note / cover letter filled after clicking Apply.
+  # Leave blank ("") to use the built-in default template.
+  # Keep it under 300 characters for best results.
+  cover_letter_note: "I am a fresher Data Analyst with hands-on skills in Python, SQL, Power BI, and Excel. I can join immediately and am highly motivated to contribute to your team. Thank you for considering my application."
+
+  # Structured candidate profile for semantic reasoning & AI fallback
+  structured_profile:
+    name: "Vijay"
+    headline: "Data Analyst / Business Analyst / BI Specialist"
+    education:
+      degree: "Bachelor's Degree in Engineering / Computer Science"
+      field_of_study: "Information Technology"
+      graduation_year: 2024
+    technical_skills:
+      - "Python (pandas, numpy, requests)"
+      - "SQL (MySQL, PostgreSQL, query optimization)"
+      - "Power BI, Tableau, Advanced Excel"
+      - "Data Analytics, Data Cleaning, Data Visualization"
+      - "ETL & Pipeline concepts"
+      - "Machine Learning basics"
+    preferences:
+      relocation_willing: true
+      preferred_locations:
+        - "Bangalore"
+        - "Hyderabad"
+        - "Pune"
+        - "Remote"
+      work_mode: "Hybrid / Remote / On-site"
+    work_authorization: "Indian Citizen (No visa sponsorship required)"
+
+  # ── Skills the candidate actually HAS ────────────────────────────────────
+  # Used for skill-gap analysis: skills found in a job's text but NOT in this
+  # list are counted as "missing" and aggregated into a per-role gap report.
+  # Must use the same lowercase keys that appear in filter.skill_weights.
+  candidate_skills:
+    - "python"
+    - "sql"
+    - "excel"
+    - "power bi"
+    - "tableau"
+    - "pandas"
+    - "numpy"
+    - "data analyst"
+    - "data analytics"
+    - "data analysis"
+    - "business analyst"
+    - "business analytics"
+    - "reporting analyst"
+    - "mis analyst"
+    - "mis executive"
+    - "analytics"
+    - "analysis"
+    - "dashboard"
+    - "reporting"
+    - "visualization"
+    - "etl"
+    - "machine learning"
+    - "bi analyst"
+
+# ---------------------------------------------------------------------------
+# AI / LLM Fallback  (for complex chatbot / screening questions)
+# ---------------------------------------------------------------------------
+# Using Ollama (local, free, private — nothing leaves your machine):
+#   1. Install Ollama:  https://ollama.com
+#   2. Pull a model:    ollama pull qwen2.5:14b
+#   3. Start server:    ollama serve   (runs on http://localhost:11434)
+#   No API key required. Set enabled: true and provider: ollama below.
+#
+# To use a cloud provider instead, comment out the ollama block and
+# uncomment one of the cloud options, then set the key in .env:
+#   OPENROUTER_API_KEY  /  OPENAI_API_KEY  /  GROQ_API_KEY
+# ---------------------------------------------------------------------------
+llm:
+  enabled: true
+  provider: "ollama"             # LOCAL: ollama | CLOUD: openrouter, openai, groq
+  model: "qwen2.5:14b"          # ollama pull qwen2.5:14b   (or llama3.1:8b for lighter)
+  temperature: 0.0
+
+  # Cloud alternatives (uncomment + set API key in .env to use):
+  # provider: "openrouter"
+  # model: "openai/gpt-4o-mini"
+  #
+  # provider: "groq"
+  # model: "llama-3.1-8b-instant"
+  #
+  # provider: "openai"
+  # model: "gpt-4o-mini"

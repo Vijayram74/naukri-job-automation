@@ -1,0 +1,8 @@
+# Core runtime dependencies
+playwright>=1.40
+pandas>=2.0
+python-dotenv>=1.0
+pyyaml>=6.0
+
+# Dev / test dependencies (not needed at runtime)
+# Install with: pip install -r requirements-dev.txt

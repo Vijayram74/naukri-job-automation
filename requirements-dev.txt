@@ -1,0 +1,4 @@
+# Development / test dependencies only
+-r requirements.txt
+pytest>=8.0
+pytest-timeout>=2.3
